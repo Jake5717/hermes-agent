@@ -1776,15 +1776,17 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         _raw = transform_process_output(_raw, command=_command, returncode=session.exit_code,
                                         task_id=getattr(session, "task_id", "") or "") if _raw else _raw
         _raw = redact_terminal_output(_raw, _command)
-        # Mask before cutting: a window that starts inside a credential hides its prefix from the masker.
+        # Mask before cutting so credential prefixes are not lost.
         _raw = _redact_gateway_user_facing_secrets(_raw)
-        # Sized like the spawner asked: when the output IS the payload (a bot DM reply) the process
-        # carries a larger completion_output_chars, same budget as the registry's completion (#115334).
+        # Payload completions use the spawner's budget and standard cut metadata.
         _LIMIT = getattr(session, "completion_output_chars", 0) or COMPLETION_OUTPUT_CHARS
-        # Truncate at line boundaries so notifications never start mid-line (fixes #23284). Keep the last
-        # _LIMIT chars but snap to the nearest preceding newline, then prepend a truncation marker when
-        # output was cut.
-        if len(_raw) > _LIMIT:
+        # Redact before cutting; report cut length for log recovery.
+        _cut = 0
+        if len(_raw) > _LIMIT and getattr(session, "completion_output_chars", 0):
+            _cut = len(_raw) - _LIMIT
+            _out = _raw[-_LIMIT:]
+        # Generic notifications continue to snap to a whole-line boundary.
+        elif len(_raw) > _LIMIT:
             _tail = _raw[-_LIMIT:]
             _nl = _tail.find("\n")
             # The snap targets a *preceding* newline (#23284). When the only
@@ -1809,6 +1811,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             "completion_reason": getattr(session, "completion_reason", "exited"),
             "termination_source": getattr(session, "termination_source", ""),
             "output": _redact_gateway_user_facing_secrets(_out),
+            **({"output_cut": _cut} if _cut else {}),
             # Spawning session-db id: lets pre-flight drop this completion if the user /new'd first.
             "parent_session_id": (
                 watcher.get("parent_session_id") or getattr(session, "parent_session_id", "") or ""
